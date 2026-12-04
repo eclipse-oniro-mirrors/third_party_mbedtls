@@ -4082,10 +4082,6 @@ void mbedtls_ssl_conf_sig_algs(mbedtls_ssl_config *conf,
  *
  * \return         0 if successful, #MBEDTLS_ERR_SSL_ALLOC_FAILED on
  *                 allocation failure, #MBEDTLS_ERR_SSL_BAD_INPUT_DATA on
- *                 too long input hostname.
- *
- *                 Hostname set to the one provided on success (cleared
- *                 when NULL). On allocation failure hostname is cleared.
  *                 On too long input failure, old hostname is unchanged.
  */
 int mbedtls_ssl_set_hostname(mbedtls_ssl_context *ssl, const char *hostname);
@@ -4207,6 +4203,13 @@ void mbedtls_ssl_set_hs_authmode(mbedtls_ssl_context *ssl,
  *                 authentication mode with \c mbedtls_ssl_set_hs_authmode(),
  *                 then must return 0. If no matching name is found, the
  *                 callback may return non-zero to abort the handshake.
+ *
+ * \note           In a TLS 1.3 handshake involving a HelloRetryRequest, this
+ *                 callback is invoked for each ClientHello containing the
+ *                 same ServerName extension, and may therefore be invoked
+ *                 twice with the same hostname. If the ServerName in the
+ *                 second ClientHello is inconsistent with the first ClientHello,
+ *                 the callback is not invoked again and the handshake is aborted.
  *
  * \param conf     SSL configuration
  * \param f_sni    verification function
