@@ -346,7 +346,7 @@ static void handle_buffer_resizing(mbedtls_ssl_context *ssl, int downsizing,
 {
     int modified = 0;
     size_t written_in = 0, iv_offset_in = 0, len_offset_in = 0, hdr_in = 0;
-    size_t written_out = 0, iv_offset_out = 0, len_offset_out = 0;
+    size_t written_out = 0, iv_offset_out = 0, len_offset_out = 0, hdr_out = 0;
     if (ssl->in_buf != NULL) {
         written_in = ssl->in_msg - ssl->in_buf;
         iv_offset_in = ssl->in_iv - ssl->in_buf;
@@ -369,6 +369,7 @@ static void handle_buffer_resizing(mbedtls_ssl_context *ssl, int downsizing,
         written_out = ssl->out_msg - ssl->out_buf;
         iv_offset_out = ssl->out_iv - ssl->out_buf;
         len_offset_out = ssl->out_len - ssl->out_buf;
+        hdr_out = ssl->out_hdr - ssl->out_buf;
         if (downsizing ?
             ssl->out_buf_len > out_buf_new_len && ssl->out_left < out_buf_new_len :
             ssl->out_buf_len < out_buf_new_len) {
@@ -392,6 +393,7 @@ static void handle_buffer_resizing(mbedtls_ssl_context *ssl, int downsizing,
         ssl->out_msg = ssl->out_buf + written_out;
         ssl->out_len = ssl->out_buf + len_offset_out;
         ssl->out_iv = ssl->out_buf + iv_offset_out;
+        ssl->out_hdr = ssl->out_buf + hdr_out;
 
         ssl->in_msg = ssl->in_buf + written_in;
         ssl->in_len = ssl->in_buf + len_offset_in;
@@ -1051,7 +1053,7 @@ void mbedtls_ssl_session_init(mbedtls_ssl_session *session)
 }
 
 MBEDTLS_CHECK_RETURN_CRITICAL
-static int ssl_handshake_init(mbedtls_ssl_context *ssl)
+int mbedtls_ssl_handshake_init(mbedtls_ssl_context *ssl)
 {
     int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
 
@@ -1421,7 +1423,7 @@ int mbedtls_ssl_setup(mbedtls_ssl_context *ssl,
     memset(&ssl->dtls_srtp_info, 0, sizeof(ssl->dtls_srtp_info));
 #endif
 
-    if ((ret = ssl_handshake_init(ssl)) != 0) {
+    if ((ret = mbedtls_ssl_handshake_init(ssl)) != 0) {
         goto error;
     }
 
@@ -1595,7 +1597,7 @@ int mbedtls_ssl_session_reset_int(mbedtls_ssl_context *ssl, int partial)
     }
 #endif
 
-    if ((ret = ssl_handshake_init(ssl)) != 0) {
+    if ((ret = mbedtls_ssl_handshake_init(ssl)) != 0) {
         return ret;
     }
 
@@ -2832,6 +2834,7 @@ int mbedtls_ssl_set_hostname(mbedtls_ssl_context *ssl, const char *hostname)
 
     /* Now it's clear that we will overwrite the old hostname,
      * so we can free it safely */
+
     mbedtls_ssl_free_hostname(ssl);
 
     if (hostname == NULL) {
@@ -4722,7 +4725,7 @@ int mbedtls_ssl_start_renegotiation(mbedtls_ssl_context *ssl)
 
     MBEDTLS_SSL_DEBUG_MSG(2, ("=> renegotiate"));
 
-    if ((ret = ssl_handshake_init(ssl)) != 0) {
+    if ((ret = mbedtls_ssl_handshake_init(ssl)) != 0) {
         return ret;
     }
 
@@ -4915,6 +4918,14 @@ void mbedtls_ssl_handshake_free(mbedtls_ssl_context *ssl)
     }
 #endif /* MBEDTLS_USE_PSA_CRYPTO */
 #endif /* MBEDTLS_SSL_HANDSHAKE_WITH_PSK_ENABLED */
+
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3) && defined(MBEDTLS_SSL_SRV_C) && \
+    defined(MBEDTLS_SSL_SERVER_NAME_INDICATION)
+    mbedtls_free(handshake->ch1_sni_name);
+    handshake->ch1_sni_name = NULL;
+    handshake->ch1_sni_name_len = 0;
+    handshake->ch1_sni_name_present = 0;
+#endif
 
 #if defined(MBEDTLS_X509_CRT_PARSE_C) && \
     defined(MBEDTLS_SSL_SERVER_NAME_INDICATION)
@@ -5355,7 +5366,7 @@ static int ssl_context_load(mbedtls_ssl_context *ssl,
     session_len = MBEDTLS_GET_UINT32_BE(p, 0);
     p += 4;
 
-    /* This has been allocated by ssl_handshake_init(), called by
+    /* This has been allocated by mbedtls_ssl_handshake_init(), called by
      * by either mbedtls_ssl_session_reset_int() or mbedtls_ssl_setup(). */
     ssl->session = ssl->session_negotiate;
     ssl->session_in = ssl->session;
@@ -5378,7 +5389,7 @@ static int ssl_context_load(mbedtls_ssl_context *ssl,
      * Transform
      */
 
-    /* This has been allocated by ssl_handshake_init(), called by
+    /* This has been allocated by mbedtls_ssl_handshake_init(), called by
      * by either mbedtls_ssl_session_reset_int() or mbedtls_ssl_setup(). */
 #if defined(MBEDTLS_SSL_PROTO_TLS1_2)
     ssl->transform = ssl->transform_negotiate;
@@ -9509,7 +9520,6 @@ int mbedtls_ssl_parse_server_name_ext(mbedtls_ssl_context *ssl,
                                       const unsigned char *buf,
                                       const unsigned char *end)
 {
-    int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
     const unsigned char *p = buf;
     size_t server_name_list_len, hostname_len;
     const unsigned char *server_name_list_end;
@@ -9529,6 +9539,29 @@ int mbedtls_ssl_parse_server_name_ext(mbedtls_ssl_context *ssl,
                                      hostname_len + 3);
 
         if (p[0] == MBEDTLS_TLS_EXT_SERVERNAME_HOSTNAME) {
+            if (hostname_len == 0) {
+                MBEDTLS_SSL_DEBUG_MSG(
+                    1, ("Invalid zero-length ServerName hostname"));
+                MBEDTLS_SSL_PEND_FATAL_ALERT(
+                    MBEDTLS_SSL_ALERT_MSG_DECODE_ERROR,
+                    MBEDTLS_ERR_SSL_DECODE_ERROR);
+                return MBEDTLS_ERR_SSL_DECODE_ERROR;
+            }
+            /*
+             * RFC 6066 requires host_name to contain an actual DNS hostname in
+             * ASCII form, without a trailing dot. The limit below therefore does
+             * not exclude any valid host_name, although the TLS vector encoding
+             * itself permits a larger value.
+             */
+            if (hostname_len > MBEDTLS_SSL_MAX_HOST_NAME_LEN) {
+                MBEDTLS_SSL_DEBUG_MSG(
+                    1, ("Invalid ServerName hostname length"));
+                MBEDTLS_SSL_PEND_FATAL_ALERT(
+                    MBEDTLS_SSL_ALERT_MSG_ILLEGAL_PARAMETER,
+                    MBEDTLS_ERR_SSL_ILLEGAL_PARAMETER);
+                return MBEDTLS_ERR_SSL_ILLEGAL_PARAMETER;
+            }
+
             /* sni_name is intended to be used only during the parsing of the
              * ClientHello message (it is reset to NULL before the end of
              * the message parsing). Thus it is ok to just point to the
@@ -9536,21 +9569,32 @@ int mbedtls_ssl_parse_server_name_ext(mbedtls_ssl_context *ssl,
              */
             ssl->handshake->sni_name = p + 3;
             ssl->handshake->sni_name_len = hostname_len;
-            if (ssl->conf->f_sni == NULL) {
-                return 0;
-            }
-            ret = ssl->conf->f_sni(ssl->conf->p_sni,
-                                   ssl, p + 3, hostname_len);
-            if (ret != 0) {
-                MBEDTLS_SSL_DEBUG_RET(1, "ssl_sni_wrapper", ret);
-                MBEDTLS_SSL_PEND_FATAL_ALERT(MBEDTLS_SSL_ALERT_MSG_UNRECOGNIZED_NAME,
-                                             MBEDTLS_ERR_SSL_UNRECOGNIZED_NAME);
-                return MBEDTLS_ERR_SSL_UNRECOGNIZED_NAME;
-            }
             return 0;
         }
 
         p += hostname_len + 3;
+    }
+
+    return 0;
+}
+
+MBEDTLS_CHECK_RETURN_CRITICAL
+int mbedtls_ssl_call_sni_callback(mbedtls_ssl_context *ssl)
+{
+    int ret;
+
+    if (ssl->handshake->sni_name == NULL || ssl->conf->f_sni == NULL) {
+        return 0;
+    }
+
+    ret = ssl->conf->f_sni(ssl->conf->p_sni, ssl,
+                           ssl->handshake->sni_name,
+                           ssl->handshake->sni_name_len);
+    if (ret != 0) {
+        MBEDTLS_SSL_DEBUG_RET(1, "ssl_sni_wrapper", ret);
+        MBEDTLS_SSL_PEND_FATAL_ALERT(MBEDTLS_SSL_ALERT_MSG_UNRECOGNIZED_NAME,
+                                     MBEDTLS_ERR_SSL_UNRECOGNIZED_NAME);
+        return MBEDTLS_ERR_SSL_UNRECOGNIZED_NAME;
     }
 
     return 0;
@@ -9772,11 +9816,11 @@ int mbedtls_ssl_check_cert_usage(const mbedtls_x509_crt *cert,
     unsigned int usage = 0;
     const char *ext_oid;
     size_t ext_len;
-
+ 
     /*
      * keyUsage
      */
-
+ 
     /* Note: don't guard this with MBEDTLS_SSL_CLI_C because the server wants
      * to check what a compliant client will think while choosing which cert
      * to send to the client. */
@@ -9789,18 +9833,18 @@ int mbedtls_ssl_check_cert_usage(const mbedtls_x509_crt *cert,
             case MBEDTLS_KEY_EXCHANGE_RSA_PSK:
                 usage = MBEDTLS_X509_KU_KEY_ENCIPHERMENT;
                 break;
-
+ 
             case MBEDTLS_KEY_EXCHANGE_DHE_RSA:
             case MBEDTLS_KEY_EXCHANGE_ECDHE_RSA:
             case MBEDTLS_KEY_EXCHANGE_ECDHE_ECDSA:
                 usage = MBEDTLS_X509_KU_DIGITAL_SIGNATURE;
                 break;
-
+ 
             case MBEDTLS_KEY_EXCHANGE_ECDH_RSA:
             case MBEDTLS_KEY_EXCHANGE_ECDH_ECDSA:
                 usage = MBEDTLS_X509_KU_KEY_AGREEMENT;
                 break;
-
+ 
             /* Don't use default: we want warnings when adding new values */
             case MBEDTLS_KEY_EXCHANGE_NONE:
             case MBEDTLS_KEY_EXCHANGE_PSK:
@@ -9819,16 +9863,16 @@ int mbedtls_ssl_check_cert_usage(const mbedtls_x509_crt *cert,
         (void) ciphersuite;
         usage = MBEDTLS_X509_KU_DIGITAL_SIGNATURE;
     }
-
+ 
     if (mbedtls_x509_crt_check_key_usage(cert, usage) != 0) {
         *flags |= MBEDTLS_X509_BADCERT_KEY_USAGE;
         ret = -1;
     }
-
+ 
     /*
      * extKeyUsage
      */
-
+ 
     if (recv_endpoint == MBEDTLS_SSL_IS_CLIENT) {
         ext_oid = MBEDTLS_OID_SERVER_AUTH;
         ext_len = MBEDTLS_OID_SIZE(MBEDTLS_OID_SERVER_AUTH);
@@ -9836,12 +9880,12 @@ int mbedtls_ssl_check_cert_usage(const mbedtls_x509_crt *cert,
         ext_oid = MBEDTLS_OID_CLIENT_AUTH;
         ext_len = MBEDTLS_OID_SIZE(MBEDTLS_OID_CLIENT_AUTH);
     }
-
+ 
     if (mbedtls_x509_crt_check_extended_key_usage(cert, ext_oid, ext_len) != 0) {
         *flags |= MBEDTLS_X509_BADCERT_EXT_KEY_USAGE;
         ret = -1;
     }
-
+ 
     return ret;
 }
 
@@ -9865,7 +9909,7 @@ static int get_hostname_for_verification(mbedtls_ssl_context *ssl,
 
     return 0;
 }
-
+ 
 int mbedtls_ssl_verify_certificate(mbedtls_ssl_context *ssl,
                                    int authmode,
                                    mbedtls_x509_crt *chain,
@@ -9875,7 +9919,7 @@ int mbedtls_ssl_verify_certificate(mbedtls_ssl_context *ssl,
     if (authmode == MBEDTLS_SSL_VERIFY_NONE) {
         return 0;
     }
-
+ 
     /*
      * Primary check: use the appropriate X.509 verification function
      */
@@ -9890,7 +9934,7 @@ int mbedtls_ssl_verify_certificate(mbedtls_ssl_context *ssl,
         f_vrfy = ssl->conf->f_vrfy;
         p_vrfy = ssl->conf->p_vrfy;
     }
-
+ 
     const char *hostname = "";
     int ret = get_hostname_for_verification(ssl, &hostname);
     if (ret != 0) {
@@ -9903,7 +9947,7 @@ int mbedtls_ssl_verify_certificate(mbedtls_ssl_context *ssl,
     if (ssl->conf->f_ca_cb != NULL) {
         ((void) rs_ctx);
         have_ca_chain_or_callback = 1;
-
+ 
         MBEDTLS_SSL_DEBUG_MSG(3, ("use CA callback for X.509 CRT verification"));
         ret = mbedtls_x509_crt_verify_with_ca_cb(
             chain,
@@ -9928,11 +9972,11 @@ int mbedtls_ssl_verify_certificate(mbedtls_ssl_context *ssl,
             ca_chain = ssl->conf->ca_chain;
             ca_crl   = ssl->conf->ca_crl;
         }
-
+ 
         if (ca_chain != NULL) {
             have_ca_chain_or_callback = 1;
         }
-
+ 
         ret = mbedtls_x509_crt_verify_restartable(
             chain,
             ca_chain, ca_crl,
@@ -9941,21 +9985,21 @@ int mbedtls_ssl_verify_certificate(mbedtls_ssl_context *ssl,
             &ssl->session_negotiate->verify_result,
             f_vrfy, p_vrfy, rs_ctx);
     }
-
+ 
     if (ret != 0) {
         MBEDTLS_SSL_DEBUG_RET(1, "x509_verify_cert", ret);
     }
-
+ 
 #if defined(MBEDTLS_SSL_ECP_RESTARTABLE_ENABLED)
     if (ret == MBEDTLS_ERR_ECP_IN_PROGRESS) {
         return MBEDTLS_ERR_SSL_CRYPTO_IN_PROGRESS;
     }
 #endif
-
+ 
     /*
      * Secondary checks: always done, but change 'ret' only if it was 0
      */
-
+ 
     /* With TLS 1.2 and ECC certs, check that the curve used by the
      * certificate is on our list of acceptable curves.
      *
@@ -9976,7 +10020,7 @@ int mbedtls_ssl_verify_certificate(mbedtls_ssl_context *ssl,
         }
     }
 #endif /* MBEDTLS_SSL_PROTO_TLS1_2 && MBEDTLS_PK_HAVE_ECC_KEYS */
-
+ 
     /* Check X.509 usage extensions (keyUsage, extKeyUsage) */
     if (mbedtls_ssl_check_cert_usage(chain,
                                      ciphersuite_info,
@@ -9988,7 +10032,7 @@ int mbedtls_ssl_verify_certificate(mbedtls_ssl_context *ssl,
             ret = MBEDTLS_ERR_SSL_BAD_CERTIFICATE;
         }
     }
-
+ 
     /* With authmode optional, we want to keep going if the certificate was
      * unacceptable, but still fail on other errors (out of memory etc),
      * including fatal errors from the f_vrfy callback.
@@ -10002,17 +10046,17 @@ int mbedtls_ssl_verify_certificate(mbedtls_ssl_context *ssl,
          ret == MBEDTLS_ERR_SSL_BAD_CERTIFICATE)) {
         ret = 0;
     }
-
+ 
     /* Return a specific error as this is a user error: inconsistent
      * configuration - can't verify without trust anchors. */
     if (have_ca_chain_or_callback == 0 && authmode == MBEDTLS_SSL_VERIFY_REQUIRED) {
         MBEDTLS_SSL_DEBUG_MSG(1, ("got no CA chain"));
         ret = MBEDTLS_ERR_SSL_CA_CHAIN_REQUIRED;
     }
-
+ 
     if (ret != 0) {
         uint8_t alert;
-
+ 
         /* The certificate may have been rejected for several reasons.
            Pick one and send the corresponding alert. Which alert to send
            may be a subject of debate in some cases. */
@@ -10040,7 +10084,7 @@ int mbedtls_ssl_verify_certificate(mbedtls_ssl_context *ssl,
         mbedtls_ssl_send_alert_message(ssl, MBEDTLS_SSL_ALERT_LEVEL_FATAL,
                                        alert);
     }
-
+ 
 #if defined(MBEDTLS_DEBUG_C)
     if (ssl->session_negotiate->verify_result != 0) {
         MBEDTLS_SSL_DEBUG_MSG(3, ("! Certificate verification flags %08x",
@@ -10049,7 +10093,7 @@ int mbedtls_ssl_verify_certificate(mbedtls_ssl_context *ssl,
         MBEDTLS_SSL_DEBUG_MSG(3, ("Certificate verification flags clear"));
     }
 #endif /* MBEDTLS_DEBUG_C */
-
+ 
     return ret;
 }
 #endif /* MBEDTLS_SSL_HANDSHAKE_WITH_CERT_ENABLED */
