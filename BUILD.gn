@@ -76,6 +76,15 @@ if (defined(ohos_lite)) {
     if ((mbedtls_ohos_switch || mbedtls_featureized) && !mbedtls_platform_entropy) {
       defines += [ "MBEDTLS_NO_PLATFORM_ENTROPY" ]
     }
+    # Publish "this libmbedtls was built with MBEDTLS_SSL_SRV_C" to consumers.
+    # Cross-component gni import is not allowed, so the consumer
+    # (developtools/hdc daemon_lite) cannot read mbedtls_enable_ssl_srv
+    # directly; it reports #error when this macro is not defined
+    # (utils_lite/hdc_ssl.h). The macro only marks the build option and does
+    # not change the build of this library.
+    if (mbedtls_enable_ssl_srv == true) {
+      defines += [ "MBEDTLS_SSL_SRV_BUILT" ]
+    }
   }
 
   # feature-ization: when on, replace MBEDTLS_SOURCES with the feature list;
@@ -86,6 +95,17 @@ if (defined(ohos_lite)) {
   }
 
   lite_library("mbedtls_shared") {
+    # SSL server (TCP encrypted channel of hdcd_lite): same injection as the
+    # standard branch below — MBEDTLS_SSL_SRV_C + PSK key exchange. Without
+    # this the lite libmbedtls.so has no server code and hdcd_lite's
+    # HDC_SUPPORT_ENCRYPT_TCP cannot complete a TLS handshake. See
+    # developtools/hdc/src/daemon_lite/BUILD_WIRING.md.
+    if (mbedtls_enable_ssl_srv == true) {
+      defines = [
+        "MBEDTLS_KEY_EXCHANGE_PSK_ENABLED",
+        "MBEDTLS_SSL_SRV_C",
+      ]
+    }
     target_type = "shared_library"
     public_configs = [ ":mbedtls_config" ]
     output_name = MBEDTLS_LIB_NAME
@@ -100,8 +120,21 @@ if (defined(ohos_lite)) {
       ]
     }
     target_type = "static_library"
+    if (mbedtls_enable_ssl_srv == true) {
+      defines = [
+        "MBEDTLS_KEY_EXCHANGE_PSK_ENABLED",
+        "MBEDTLS_SSL_SRV_C",
+      ]
+    }
     public_configs = [ ":mbedtls_config" ]
-    output_name = MBEDTLS_LIB_NAME
+    # Distinct output name (same idiom as mbedtls_gt above): the lite
+    # template prefixes per-object names with the output name, so sharing
+    # MBEDTLS_LIB_NAME with mbedtls_static/mbedtls_shared would make both
+    # targets generate the same obj/third_party/mbedtls/library/*.o rules and
+    # ninja aborts with "multiple rules generate" whenever both land in one
+    # build graph (e.g. a part needs the .so while a lite unittest needs the
+    # .a). GN-label consumers are unaffected by the artifact rename.
+    output_name = "mbedtls_static"
     sources = MBEDTLS_SOURCES
   }
 
