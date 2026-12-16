@@ -129,12 +129,24 @@ if (defined(ohos_lite)) {
     public_configs = [ ":mbedtls_config" ]
     # Distinct output name (same idiom as mbedtls_gt above): the lite
     # template prefixes per-object names with the output name, so sharing
-    # MBEDTLS_LIB_NAME with mbedtls_static/mbedtls_shared would make both
-    # targets generate the same obj/third_party/mbedtls/library/*.o rules and
-    # ninja aborts with "multiple rules generate" whenever both land in one
-    # build graph (e.g. a part needs the .so while a lite unittest needs the
-    # .a). GN-label consumers are unaffected by the artifact rename.
-    output_name = "mbedtls_static"
+    # MBEDTLS_LIB_NAME with mbedtls_shared would make both targets generate
+    # the same obj/third_party/mbedtls/library/*.o rules and ninja aborts
+    # with "multiple rules generate" whenever both land in one build graph
+    # (e.g. a part needs the .so while a lite unittest needs the .a).
+    # GN-label consumers are unaffected by the artifact rename.
+    # Kernel gate for the rename: on liteos_m/uniproton keep MBEDTLS_LIB_NAME.
+    # The SoC SDK links every ohos/libs/*.a by glob and puts its own build/libs
+    # first in -L order, so lib<mbedtls>.a stays shadowed by the SDK copy —
+    # stock mini behavior (e.g. hispark_pegasus).
+    # A distinct name would dodge the shadow and really link: duplicate
+    # mbedtls_* symbols against the SDK copy, plus stdio entropy refs the
+    # mini libc lacks. The obj-rule clash above cannot occur on liteos_m
+    # anyway — mbedtls_shared is only a stub group there (lite_library).
+    if (ohos_kernel_type == "liteos_m" || ohos_kernel_type == "uniproton") {
+      output_name = MBEDTLS_LIB_NAME
+    } else {
+      output_name = "mbedtls_static"
+    }
     sources = MBEDTLS_SOURCES
   }
 
