@@ -507,6 +507,7 @@
     mbedtls_ssl_conf_min_version;
     mbedtls_ssl_conf_own_cert;
     mbedtls_ssl_conf_psk;
+    mebdtls_ssl_conf_psk_cb;
     mbedtls_ssl_conf_read_timeout;
     mbedtls_ssl_conf_renegotiation;
     mbedtls_ssl_conf_renegotiation_enforced;
