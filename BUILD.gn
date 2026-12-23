@@ -76,6 +76,16 @@ if (defined(ohos_lite)) {
     if ((mbedtls_ohos_switch || mbedtls_featureized) && !mbedtls_platform_entropy) {
       defines += [ "MBEDTLS_NO_PLATFORM_ENTROPY" ]
     }
+    # Server marker + layout macros for consumers: the consumer reports #error
+    # without the marker (utils_lite/hdc_ssl.h); the macros gate
+    # mbedtls_ssl_config fields, so without them a consumer's struct is smaller.
+    if (mbedtls_enable_ssl_srv == true) {
+      defines += [
+        "MBEDTLS_SSL_SRV_BUILT",
+        "MBEDTLS_SSL_SRV_C",
+        "MBEDTLS_KEY_EXCHANGE_PSK_ENABLED",
+      ]
+    }
   }
 
   # feature-ization: when on, replace MBEDTLS_SOURCES with the feature list;
@@ -101,7 +111,14 @@ if (defined(ohos_lite)) {
     }
     target_type = "static_library"
     public_configs = [ ":mbedtls_config" ]
-    output_name = MBEDTLS_LIB_NAME
+    # Distinct output name: shared MBEDTLS_LIB_NAME would clash obj rules with
+    # mbedtls_shared (ninja "multiple rules generate"). Kernel gate: on liteos_m/
+    # uniproton keep it so SDK's lib<mbedtls>.a still shadows (obj clash can't occur).
+    if (ohos_kernel_type == "liteos_m" || ohos_kernel_type == "uniproton") {
+      output_name = MBEDTLS_LIB_NAME
+    } else {
+      output_name = "mbedtls_static"
+    }
     sources = MBEDTLS_SOURCES
   }
 
